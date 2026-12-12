@@ -1,13 +1,6 @@
 #!/usr/bin/env python3
 """Собирает файл календаря schedule.ics из расписания РОСБИОТЕХ.
 
-Что делает:
-1. Скачивает расписание группы с dekanat.rosbiotech.ru (без пароля).
-2. Превращает каждую пару в событие календаря.
-3. Кладёт результат в public/schedule.ics (его потом публикует GitHub Pages).
-
-Нужен только Python 3.10+, сторонние пакеты не нужны.
-
 Запуск:  python build_ics.py
 Проверка без сети:  python build_ics.py --input saved.html
 """
@@ -24,28 +17,21 @@ from urllib.error import URLError
 from urllib.request import Request, urlopen
 
 # ---------------------------------------------------------------- настройки
-GROUP_ID = 18257              # код группы (число после group= в адресе страницы)
+GROUP_ID = 18257
 GROUP_NAME = "26о-060301-ПБ/2"
-SUBGROUP = 1              # 1 или 2: оставить только пары своей подгруппы.
-                              # None: попадут пары обеих подгрупп.
+SUBGROUP = 1
 PAGE_URL = "https://dekanat.rosbiotech.ru/Rasp/Rasp.aspx?group=18257&sem=1"
 OUT_DIR = Path("public")
 # --------------------------------------------------------------------------
 
 TYPE_NAMES = {
-    "лек": "лекция",
-    "пр": "практика",
-    "лаб": "лабораторная",
-    "зч": "зачёт",
-    "эк": "экзамен",
-    "кпр": "курсовой проект",
-    "кр": "курсовая работа",
-    "конс": "консультация",
+    "лек": "лекция", "пр": "практика", "лаб": "лабораторная",
+    "зч": "зачёт", "эк": "экзамен", "кпр": "курсовой проект",
+    "кр": "курсовая работа", "конс": "консультация",
 }
 
 
 def split_subject(raw: str):
-    """'лаб Клеточная биология, п/г 2' -> ('лаб', 'Клеточная биология', 2)"""
     s = raw.strip()
     kind = None
     m = re.match(r"^(лек|пр|лаб|зч|эк|кпр|кр|конс)\.?\s+(.*)$", s, re.I)
@@ -66,27 +52,32 @@ def keep(lesson, subgroup=SUBGROUP) -> bool:
 
 
 # ---------------------------------------------------------------- парсинг HTML
+def _clean(cell: str) -> str:
+    return re.sub(r"<br\s*/?>", "\n", re.sub(r"<[^>]+>", "", cell)).strip()
+
+
 def parse_html(html: str) -> list[dict]:
-    """Парсит расписание из HTML-страницы dekanat.rosbiotech.ru."""
     lessons, cur_date = [], None
     for tr in re.findall(r"<tr[^>]*>(.*?)</tr>", html, re.S):
-        cells = [
-            re.sub(r"<br\s*/?>", "\n", re.sub(r"<[^>]+>", "", c)).strip()
-            for c in re.findall(r"<t[dh][^>]*>(.*?)</t[dh]>", tr, re.S)
-        ]
+        cells = [_clean(c) for c in re.findall(r"<t[dh][^>]*>(.*?)</t[dh]>", tr, re.S)]
         if not cells:
             continue
-        # Строка-заголовок с датой
-        if len(cells) == 1 and re.fullmatch(r"\d{2}\.\d{2}\.\d{4}", cells[0]):
-            cur_date = datetime.strptime(cells[0], "%d.%m.%Y").date()
+        row_text = " ".join(cells)
+        # строка-дата: есть дата, но нет времени
+        dm = re.search(r"\b(\d{2})\.(\d{2})\.(\d{4})\b", row_text)
+        if dm and not re.search(r"\d{2}:\d{2}", row_text):
+            cur_date = date(int(dm[3]), int(dm[2]), int(dm[1]))
             continue
-        if cur_date is None or len(cells) < 2:
+        if cur_date is None:
             continue
-        m = re.search(r"(\d{2}):(\d{2})\s*\n?\s*(\d{2}):(\d{2})", cells[0])
-        if not m:
-            continue  # зачёты без времени — они дублируются в строке выше с временем
-        start, end = (int(m[1]), int(m[2])), (int(m[3]), int(m[4]))
-        kind, subject, sub = split_subject(cells[1])
+        # строка занятия: в первой ячейке два времени
+        tm = re.search(r"(\d{2}):(\d{2})\D+(\d{2}):(\d{2})", cells[0])
+        if not tm:
+            continue
+        start, end = (int(tm[1]), int(tm[2])), (int(tm[3]), int(tm[4]))
+        kind, subject, sub = split_subject(cells[1]) if len(cells) > 1 else (None, "", None)
+        if not subject:
+            continue
         teacher, room = "", ""
         if len(cells) >= 3 and cells[2] and cells[2] != "--":
             if "ауд." in cells[2]:
@@ -95,39 +86,26 @@ def parse_html(html: str) -> list[dict]:
                 room = "ауд. " + r.strip()
             else:
                 teacher = cells[2].strip()
-        lessons.append(
-            {
-                "date": cur_date,
-                "start": start,
-                "end": end,
-                "kind": kind,
-                "subject": subject,
-                "subgroup": sub,
-                "teacher": teacher,
-                "room": room,
-            }
-        )
+        lessons.append({
+            "date": cur_date, "start": start, "end": end,
+            "kind": kind, "subject": subject, "subgroup": sub,
+            "teacher": teacher, "room": room,
+        })
     return lessons
 
 
 # ---------------------------------------------------------------- iCalendar
 def esc(text: str) -> str:
-    return (
-        text.replace("\\", "\\\\")
-        .replace(";", "\\;")
-        .replace(",", "\\,")
-        .replace("\r", "")
-        .replace("\n", "\\n")
-    )
+    return (text.replace("\\", "\\\\").replace(";", "\\;").replace(",", "\\,")
+            .replace("\r", "").replace("\n", "\\n"))
 
 
 def fold(line: str) -> str:
-    """Строки в .ics не длиннее 75 байт; длинные переносятся с пробелом."""
     data = line.encode("utf-8")
     parts, limit = [], 75
     while len(data) > limit:
         cut = limit
-        while (data[cut] & 0xC0) == 0x80:  # не рубим символ посередине
+        while (data[cut] & 0xC0) == 0x80:
             cut -= 1
         parts.append(data[:cut])
         data = data[cut:]
@@ -143,24 +121,13 @@ def stamp(day: date, hm) -> str:
 def build_ics(lessons, alarm=0) -> str:
     now = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     lines = [
-        "BEGIN:VCALENDAR",
-        "VERSION:2.0",
-        "PRODID:-//rosbiotech-schedule//RU",
-        "CALSCALE:GREGORIAN",
-        "METHOD:PUBLISH",
-        f"X-WR-CALNAME:Расписание {GROUP_NAME}",
-        "X-WR-TIMEZONE:Europe/Moscow",
-        "REFRESH-INTERVAL;VALUE=DURATION:PT6H",
-        "X-PUBLISHED-TTL:PT6H",
-        "BEGIN:VTIMEZONE",
-        "TZID:Europe/Moscow",
-        "BEGIN:STANDARD",
-        "DTSTART:19700101T000000",
-        "TZOFFSETFROM:+0300",
-        "TZOFFSETTO:+0300",
-        "TZNAME:MSK",
-        "END:STANDARD",
-        "END:VTIMEZONE",
+        "BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//rosbiotech-schedule//RU",
+        "CALSCALE:GREGORIAN", "METHOD:PUBLISH",
+        f"X-WR-CALNAME:Расписание {GROUP_NAME}", "X-WR-TIMEZONE:Europe/Moscow",
+        "REFRESH-INTERVAL;VALUE=DURATION:PT6H", "X-PUBLISHED-TTL:PT6H",
+        "BEGIN:VTIMEZONE", "TZID:Europe/Moscow", "BEGIN:STANDARD",
+        "DTSTART:19700101T000000", "TZOFFSETFROM:+0300", "TZOFFSETTO:+0300",
+        "TZNAME:MSK", "END:STANDARD", "END:VTIMEZONE",
     ]
     seen = set()
     for les in sorted(lessons, key=lambda x: (x["date"], x["start"] or (0, 0), x["subject"])):
@@ -168,7 +135,6 @@ def build_ics(lessons, alarm=0) -> str:
         if key in seen:
             continue
         seen.add(key)
-
         kind_ru = TYPE_NAMES.get(les["kind"] or "", "")
         summary = les["subject"] + (f" ({kind_ru})" if kind_ru else "")
         description = []
@@ -176,19 +142,18 @@ def build_ics(lessons, alarm=0) -> str:
             description.append(les["teacher"])
         if les["subgroup"]:
             description.append(f"подгруппа {les['subgroup']}")
-
         uid_src = "|".join(map(str, key[:6]))
         uid = hashlib.sha1(uid_src.encode("utf-8")).hexdigest()[:20] + "@rosbiotech-schedule"
         lines += ["BEGIN:VEVENT", f"UID:{uid}", f"DTSTAMP:{now}"]
         if les["start"] and les["end"]:
             lines.append(f"DTSTART;TZID=Europe/Moscow:{stamp(les['date'], les['start'])}")
             lines.append(f"DTEND;TZID=Europe/Moscow:{stamp(les['date'], les['end'])}")
-        else:  # зачёты и экзамены без времени: событие на весь день
+        else:
             lines.append(f"DTSTART;VALUE=DATE:{les['date']:%Y%m%d}")
             lines.append(f"DTEND;VALUE=DATE:{les['date'] + timedelta(days=1):%Y%m%d}")
         lines.append(f"SUMMARY:{esc(summary)}")
         if les["room"]:
-            lines.append(f"LOCATION:{esc('ауд. ' + les['room'])}")
+            lines.append(f"LOCATION:{esc(les['room'])}")
         if description:
             lines.append(f"DESCRIPTION:{esc(chr(10).join(description))}")
         if alarm and les["start"] and les["end"]:
@@ -201,13 +166,10 @@ def build_ics(lessons, alarm=0) -> str:
 
 # ---------------------------------------------------------------- загрузка
 def download(url: str, tries: int = 3) -> str:
-    req = Request(
-        url,
-        headers={
-            "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/120 Safari/537.36",
-            "Accept": "text/html,application/xhtml+xml",
-        },
-    )
+    req = Request(url, headers={
+        "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/120 Safari/537.36",
+        "Accept": "text/html,application/xhtml+xml",
+    })
     last = None
     for i in range(tries):
         try:
@@ -226,11 +188,10 @@ def download(url: str, tries: int = 3) -> str:
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--subgroup", type=int, choices=[0, 1, 2], default=SUBGROUP,
-                    help="1 или 2, 0 для всей группы")
-    ap.add_argument("--alarm", type=int, default=0, help="напоминание за N минут, 0 отключает")
+    ap.add_argument("--subgroup", type=int, choices=[0, 1, 2], default=SUBGROUP)
+    ap.add_argument("--alarm", type=int, default=0)
     ap.add_argument("--input", help="взять расписание из сохранённого HTML, без сети")
-    ap.add_argument("--save-raw", help="сохранить ответ сервера в файл (для разбора проблем)")
+    ap.add_argument("--save-raw", help="сохранить ответ сервера в файл")
     args = ap.parse_args()
     if args.alarm < 0:
         ap.error("Время напоминания должно быть положительным")
@@ -244,26 +205,11 @@ def main() -> None:
 
     lessons = [x for x in parse_html(raw) if keep(x, args.subgroup)]
     if not lessons:
-        print("Занятий не найдено, файл не обновлён.")
-        sys.exit(1)
-
-    merged = {}
-    for lesson in lessons:
-        start, end = lesson["start"], lesson["end"]
-        if bool(start) != bool(end) or (start and start >= end):
-            sys.exit(f"Проверьте время занятия {lesson['subject']} {lesson['date']}. Файл не обновлён.")
-        key = tuple(lesson[k] for k in ("date","start","end","kind","subject","subgroup"))
-        target = merged.setdefault(key, lesson.copy())
-        for field in ("room", "teacher"):
-            value = lesson[field]
-            if value and value not in target[field].split(" / "):
-                target[field] = " / ".join(filter(None, (target[field], value)))
-    lessons = [x for x in parse_html(raw) if keep(x, args.subgroup)]
-    if not lessons:
         print("Занятий не найдено. Начало ответа сервера:")
         print(raw[:1500])
         print("---")
-        print("Количество <tr> в ответе:", raw.lower().count("<tr"))
+        print("Длинa ответа:", len(raw), "| <tr> в ответе:", raw.lower().count("<tr"),
+              "| дат-строк:", len(re.findall(r"\d{2}\.\d{2}\.\d{4}", raw)))
         sys.exit(1)
 
     merged = {}
@@ -271,13 +217,14 @@ def main() -> None:
         start, end = lesson["start"], lesson["end"]
         if bool(start) != bool(end) or (start and start >= end):
             sys.exit(f"Проверьте время занятия {lesson['subject']} {lesson['date']}. Файл не обновлён.")
-        key = tuple(lesson[k] for k in ("date","start","end","kind","subject","subgroup"))
+        key = tuple(lesson[k] for k in ("date", "start", "end", "kind", "subject", "subgroup"))
         target = merged.setdefault(key, lesson.copy())
         for field in ("room", "teacher"):
             value = lesson[field]
             if value and value not in target[field].split(" / "):
                 target[field] = " / ".join(filter(None, (target[field], value)))
     lessons = list(merged.values())
+
     OUT_DIR.mkdir(exist_ok=True)
     tmp = OUT_DIR / "schedule.ics.tmp"
     tmp.write_bytes(build_ics(lessons, args.alarm).encode())
