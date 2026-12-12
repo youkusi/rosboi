@@ -6,6 +6,7 @@
 """
 
 import argparse
+from html import escape, unescape
 import hashlib
 from html import escape
 import re
@@ -55,8 +56,9 @@ def keep(lesson, subgroup=SUBGROUP) -> bool:
 
 # ---------------------------------------------------------------- парсинг HTML
 def _clean(cell: str) -> str:
-    # сначала <br> -> перевод строки, потом остальные теги -> пусто
-    return re.sub(r"<[^>]+>", "", re.sub(r"<br\s*/?>", "\n", cell)).strip()
+    # <br> -> перенос, теги -> пусто, сущности (&nbsp; и т.п.) -> символы
+    s = re.sub(r"<[^>]+>", "", re.sub(r"<br\s*/?>", "\n", cell))
+    return unescape(s).strip()
 
 
 def _is_time(s: str) -> bool:
