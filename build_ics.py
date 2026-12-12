@@ -30,6 +30,8 @@ TYPE_NAMES = {
     "кр": "курсовая работа", "конс": "консультация",
 }
 
+KIND_RE = r"^(лек|пр|лаб|зч|эк|кпр|кр|конс)\b"
+
 
 def split_subject(raw: str):
     s = raw.strip()
@@ -56,13 +58,34 @@ def _clean(cell: str) -> str:
     return re.sub(r"<br\s*/?>", "\n", re.sub(r"<[^>]+>", "", cell)).strip()
 
 
+def _next_nonempty(cells, start):
+    for i in range(start, len(cells)):
+        if cells[i]:
+            return i, cells[i]
+    return None, ""
+
+
+def parse_teacher_room(text: str):
+    teacher, room = "", ""
+    if text and text != "--":
+        if "ауд." in text:
+            t, r = text.rsplit("ауд.", 1)
+            teacher = t.strip().rstrip("-").strip()
+            room = "ауд. " + r.strip()
+        else:
+            teacher = text.strip()
+    return teacher, room
+
+
 def parse_html(html: str) -> list[dict]:
+    """Парсит расписание из HTML-страницы. Ищет ячейки по содержимому,
+    а не по индексам — в таблице есть ведущая пустая колонка."""
     lessons, cur_date = [], None
     for tr in re.findall(r"<tr[^>]*>(.*?)</tr>", html, re.S):
         cells = [_clean(c) for c in re.findall(r"<t[dh][^>]*>(.*?)</t[dh]>", tr, re.S)]
-        if not cells:
-            continue
         row_text = " ".join(cells)
+        if not row_text.strip():
+            continue
         # строка-дата: есть дата, но нет времени
         dm = re.search(r"\b(\d{2})\.(\d{2})\.(\d{4})\b", row_text)
         if dm and not re.search(r"\d{2}:\d{2}", row_text):
@@ -70,27 +93,41 @@ def parse_html(html: str) -> list[dict]:
             continue
         if cur_date is None:
             continue
-        # строка занятия: в первой ячейке два времени
-        tm = re.search(r"(\d{2}):(\d{2})\D+(\d{2}):(\d{2})", cells[0])
-        if not tm:
-            continue
-        start, end = (int(tm[1]), int(tm[2])), (int(tm[3]), int(tm[4]))
-        kind, subject, sub = split_subject(cells[1]) if len(cells) > 1 else (None, "", None)
-        if not subject:
-            continue
-        teacher, room = "", ""
-        if len(cells) >= 3 and cells[2] and cells[2] != "--":
-            if "ауд." in cells[2]:
-                t, r = cells[2].rsplit("ауд.", 1)
-                teacher = t.strip().rstrip("-").strip()
-                room = "ауд. " + r.strip()
-            else:
-                teacher = cells[2].strip()
-        lessons.append({
-            "date": cur_date, "start": start, "end": end,
-            "kind": kind, "subject": subject, "subgroup": sub,
-            "teacher": teacher, "room": room,
-        })
+        # ищем ячейку с двумя временами
+        tidx = next((i for i, c in enumerate(cells)
+                     if re.search(r"\d{2}:\d{2}.*?\d{2}:\d{2}", c, re.S)), None)
+        if tidx is not None:
+            tm = re.search(r"(\d{2}):(\d{2})\D+(\d{2}):(\d{2})", cells[tidx], re.S)
+            if not tm:
+                continue
+            start, end = (int(tm[1]), int(tm[2])), (int(tm[3]), int(tm[4]))
+            sidx, subj = _next_nonempty(cells, tidx + 1)
+            if not subj:
+                continue
+            kind, subject, sub = split_subject(subj)
+            _, rest = _next_nonempty(cells, sidx + 1)
+            teacher, room = parse_teacher_room(rest)
+            lessons.append({
+                "date": cur_date, "start": start, "end": end,
+                "kind": kind, "subject": subject, "subgroup": sub,
+                "teacher": teacher, "room": room,
+            })
+        else:
+            # строка без времени — зачёт/экзамен/консультация (all-day)
+            sidx = next((i for i, c in enumerate(cells)
+                         if re.match(KIND_RE, c, re.I)), None)
+            if sidx is None:
+                continue
+            kind, subject, sub = split_subject(cells[sidx])
+            if kind not in ("зч", "эк", "кпр", "кр", "конс"):
+                continue
+            _, rest = _next_nonempty(cells, sidx + 1)
+            teacher, room = parse_teacher_room(rest)
+            lessons.append({
+                "date": cur_date, "start": None, "end": None,
+                "kind": kind, "subject": subject, "subgroup": sub,
+                "teacher": teacher, "room": room,
+            })
     return lessons
 
 
