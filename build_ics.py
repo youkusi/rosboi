@@ -55,7 +55,7 @@ def keep(lesson, subgroup=SUBGROUP) -> bool:
 
 # ---------------------------------------------------------------- парсинг HTML
 def _clean(cell: str) -> str:
-    return re.sub(r"<br\s*/?>", "\n", re.sub(r"<[^>]+>", "", cell)).strip()
+    return re.sub(r"<[^>]+>", "", re.sub(r"<br\s*/?>", "\n", cell)).strip()
 
 
 def _next_nonempty(cells, start):
