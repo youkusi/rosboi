@@ -55,79 +55,64 @@ def keep(lesson, subgroup=SUBGROUP) -> bool:
 
 # ---------------------------------------------------------------- парсинг HTML
 def _clean(cell: str) -> str:
+    # сначала <br> -> перевод строки, потом остальные теги -> пусто
     return re.sub(r"<[^>]+>", "", re.sub(r"<br\s*/?>", "\n", cell)).strip()
 
 
-def _next_nonempty(cells, start):
-    for i in range(start, len(cells)):
-        if cells[i]:
-            return i, cells[i]
-    return None, ""
+def _is_time(s: str) -> bool:
+    return bool(re.search(r"\d{2}:\d{2}", s))
 
 
-def parse_teacher_room(text: str):
-    teacher, room = "", ""
-    if text and text != "--":
-        if "ауд." in text:
-            t, r = text.rsplit("ауд.", 1)
-            teacher = t.strip().rstrip("-").strip()
-            room = "ауд. " + r.strip()
-        else:
-            teacher = text.strip()
-    return teacher, room
+def _is_date(s: str) -> bool:
+    return bool(re.fullmatch(r"\d{2}\.\d{2}\.\d{4}", s))
+
+
+def _teacher_room(vals):
+    for v in vals:
+        if "ауд." in v:
+            t, r = v.rsplit("ауд.", 1)
+            return t.strip().rstrip("-").strip(), "ауд. " + r.strip()
+    return "", ""
 
 
 def parse_html(html: str) -> list[dict]:
-    """Парсит расписание из HTML-страницы. Ищет ячейки по содержимому,
-    а не по индексам — в таблице есть ведущая пустая колонка."""
-    lessons, cur_date = [], None
+    """Парсит расписание по содержимому ячеек (не по индексам).
+    Ведущая пустая колонка и строки-продолжения без времени не мешают."""
+    lessons, cur_date, cur_slot = [], None, None
     for tr in re.findall(r"<tr[^>]*>(.*?)</tr>", html, re.S):
         cells = [_clean(c) for c in re.findall(r"<t[dh][^>]*>(.*?)</t[dh]>", tr, re.S)]
-        row_text = " ".join(cells)
-        if not row_text.strip():
+        vals = [c for c in cells if c]
+        if not vals:
             continue
+        row = " ".join(vals)
+
         # строка-дата: есть дата, но нет времени
-        dm = re.search(r"\b(\d{2})\.(\d{2})\.(\d{4})\b", row_text)
-        if dm and not re.search(r"\d{2}:\d{2}", row_text):
+        dm = re.search(r"\b(\d{2})\.(\d{2})\.(\d{4})\b", row)
+        if dm and not _is_time(row):
             cur_date = date(int(dm[3]), int(dm[2]), int(dm[1]))
+            cur_slot = None
             continue
         if cur_date is None:
             continue
-        # ищем ячейку с двумя временами
-        tidx = next((i for i, c in enumerate(cells)
-                     if re.search(r"\d{2}:\d{2}.*?\d{2}:\d{2}", c, re.S)), None)
-        if tidx is not None:
-            tm = re.search(r"(\d{2}):(\d{2})\D+(\d{2}):(\d{2})", cells[tidx], re.S)
-            if not tm:
-                continue
-            start, end = (int(tm[1]), int(tm[2])), (int(tm[3]), int(tm[4]))
-            sidx, subj = _next_nonempty(cells, tidx + 1)
-            if not subj:
-                continue
-            kind, subject, sub = split_subject(subj)
-            _, rest = _next_nonempty(cells, sidx + 1)
-            teacher, room = parse_teacher_room(rest)
-            lessons.append({
-                "date": cur_date, "start": start, "end": end,
-                "kind": kind, "subject": subject, "subgroup": sub,
-                "teacher": teacher, "room": room,
-            })
-        else:
-            # строка без времени — зачёт/экзамен/консультация (all-day)
-            sidx = next((i for i, c in enumerate(cells)
-                         if re.match(KIND_RE, c, re.I)), None)
-            if sidx is None:
-                continue
-            kind, subject, sub = split_subject(cells[sidx])
-            if kind not in ("зч", "эк", "кпр", "кр", "конс"):
-                continue
-            _, rest = _next_nonempty(cells, sidx + 1)
-            teacher, room = parse_teacher_room(rest)
-            lessons.append({
-                "date": cur_date, "start": None, "end": None,
-                "kind": kind, "subject": subject, "subgroup": sub,
-                "teacher": teacher, "room": room,
-            })
+
+        # дисциплина: первая ячейка, которая не время, не аудитория и не дата
+        subj = next((v for v in vals if not _is_time(v) and "ауд." not in v and not _is_date(v)), None)
+        if not subj:
+            continue
+
+        # время: если есть в строке — обновляем текущий слот, иначе наследуем
+        tm = re.search(r"(\d{2}):(\d{2})\D+(\d{2}):(\d{2})", row)
+        if tm:
+            cur_slot = ((int(tm[1]), int(tm[2])), (int(tm[3]), int(tm[4])))
+        start, end = cur_slot if cur_slot else (None, None)
+
+        kind, subject, sub = split_subject(subj)
+        teacher, room = _teacher_room(vals)
+        lessons.append({
+            "date": cur_date, "start": start, "end": end,
+            "kind": kind, "subject": subject, "subgroup": sub,
+            "teacher": teacher, "room": room,
+        })
     return lessons
 
 
@@ -242,11 +227,15 @@ def main() -> None:
 
     lessons = [x for x in parse_html(raw) if keep(x, args.subgroup)]
     if not lessons:
-        print("Занятий не найдено. Начало ответа сервера:")
-        print(raw[:1500])
-        print("---")
-        print("Длинa ответа:", len(raw), "| <tr> в ответе:", raw.lower().count("<tr"),
-              "| дат-строк:", len(re.findall(r"\d{2}\.\d{2}\.\d{4}", raw)))
+        print("Занятий не найдено. Структура первых 40 строк таблицы:")
+        shown = 0
+        for tr in re.findall(r"<tr[^>]*>(.*?)</tr>", raw, re.S):
+            vals = [c for c in (_clean(c) for c in re.findall(r"<t[dh][^>]*>(.*?)</t[dh]>", tr, re.S)) if c]
+            if vals:
+                print(shown, vals)
+                shown += 1
+                if shown >= 40:
+                    break
         sys.exit(1)
 
     merged = {}
