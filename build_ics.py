@@ -9,13 +9,12 @@
 Нужен только Python 3.10+, сторонние пакеты не нужны.
 
 Запуск:  python build_ics.py
-Проверка без сети:  python build_ics.py --input saved.json
+Проверка без сети:  python build_ics.py --input saved.html
 """
 
 import argparse
 import hashlib
 from html import escape
-import json
 import re
 import sys
 import time
@@ -29,7 +28,7 @@ GROUP_ID = 18257              # код группы (число после group
 GROUP_NAME = "26о-060301-ПБ/2"
 SUBGROUP = 1              # 1 или 2: оставить только пары своей подгруппы.
                               # None: попадут пары обеих подгрупп.
-API_URL = "https://dekanat.rosbiotech.ru/api/Rasp?idGroup={id}"
+PAGE_URL = "https://dekanat.rosbiotech.ru/Rasp/Rasp.aspx?group=18257&sem=1"
 OUT_DIR = Path("public")
 # --------------------------------------------------------------------------
 
@@ -43,53 +42,6 @@ TYPE_NAMES = {
     "кр": "курсовая работа",
     "конс": "консультация",
 }
-
-# Возможные названия полей в ответе сервера (регистр и «_» не важны).
-KEYS_DATE = ("дата", "date")
-KEYS_START = ("начало", "start", "timestart", "времяначала")
-KEYS_END = ("конец", "end", "timeend", "времяокончания")
-KEYS_SUBJECT = ("дисциплина", "discipline", "subject", "название", "title")
-KEYS_TEACHER = ("преподаватель", "teacher", "фио")
-KEYS_ROOM = ("аудитория", "audience", "auditory", "room")
-KEYS_SUBGROUP = ("подгруппа", "subgroup")
-
-
-def norm(key: str) -> str:
-    return re.sub(r"[\s_\-]", "", str(key).lower())
-
-
-def pick(item: dict, exact, contains=(), ok=lambda v: True):
-    """Достаёт значение из словаря по одному из возможных названий поля."""
-    keys = {norm(k): k for k in item}
-    for name in exact:
-        k = keys.get(name)
-        if k is not None and item[k] not in (None, "") and ok(item[k]):
-            return item[k]
-    for nk, k in keys.items():
-        if any(t in nk for t in contains) and item[k] not in (None, "") and ok(item[k]):
-            return item[k]
-    return None
-
-
-def parse_date(value):
-    s = str(value)
-    m = re.search(r"(\d{4})-(\d{2})-(\d{2})", s)
-    if m:
-        return date(int(m[1]), int(m[2]), int(m[3]))
-    m = re.search(r"(\d{1,2})\.(\d{1,2})\.(\d{4})", s)
-    if m:
-        return date(int(m[3]), int(m[2]), int(m[1]))
-    return None
-
-
-def parse_time(value):
-    m = re.search(r"(\d{1,2}):(\d{2})", str(value))
-    if not m:
-        return None
-    h, minute = map(int, m.groups())
-    if h > 23 or minute > 59:
-        raise ValueError(f"Некорректное время: {value}")
-    return h, minute
 
 
 def split_subject(raw: str):
@@ -107,61 +59,55 @@ def split_subject(raw: str):
     return kind, s, sub
 
 
-def find_items(obj):
-    """Ищет в ответе сервера список занятий (список словарей с полем даты)."""
-    if isinstance(obj, list):
-        dicts = [x for x in obj if isinstance(x, dict)]
-        if dicts and any(pick(d, KEYS_DATE, ok=lambda v: parse_date(v)) for d in dicts[:20]):
-            return dicts
-        for x in obj:
-            found = find_items(x)
-            if found:
-                return found
-    elif isinstance(obj, dict):
-        for v in obj.values():
-            found = find_items(v)
-            if found:
-                return found
-    return []
+def keep(lesson, subgroup=SUBGROUP) -> bool:
+    if not subgroup or lesson["subgroup"] in (None, 0):
+        return True
+    return lesson["subgroup"] == subgroup
 
 
-def parse_lessons(payload):
-    lessons = []
-    for item in find_items(payload):
-        day = parse_date(pick(item, KEYS_DATE, ok=lambda v: parse_date(v)))
-        if day is None:
+# ---------------------------------------------------------------- парсинг HTML
+def parse_html(html: str) -> list[dict]:
+    """Парсит расписание из HTML-страницы dekanat.rosbiotech.ru."""
+    lessons, cur_date = [], None
+    for tr in re.findall(r"<tr[^>]*>(.*?)</tr>", html, re.S):
+        cells = [
+            re.sub(r"<br\s*/?>", "\n", re.sub(r"<[^>]+>", "", c)).strip()
+            for c in re.findall(r"<t[dh][^>]*>(.*?)</t[dh]>", tr, re.S)
+        ]
+        if not cells:
             continue
-        start = parse_time(pick(item, KEYS_START, ("начал",), ok=parse_time))
-        end = parse_time(pick(item, KEYS_END, ("конец", "оконч"), ok=parse_time))
-        raw_subject = pick(item, KEYS_SUBJECT, ("дисциплин",))
-        if not raw_subject:
+        # Строка-заголовок с датой
+        if len(cells) == 1 and re.fullmatch(r"\d{2}\.\d{2}\.\d{4}", cells[0]):
+            cur_date = datetime.strptime(cells[0], "%d.%m.%Y").date()
             continue
-        kind, subject, sub = split_subject(str(raw_subject))
-        sub_field = pick(item, KEYS_SUBGROUP)
-        if sub is None and sub_field is not None:
-            m = re.search(r"\d+", str(sub_field))
-            sub = int(m[0]) if m else None
-        teacher = pick(item, KEYS_TEACHER, ("преподав",))
-        room = pick(item, KEYS_ROOM, ("аудитор",))
+        if cur_date is None or len(cells) < 2:
+            continue
+        m = re.search(r"(\d{2}):(\d{2})\s*\n?\s*(\d{2}):(\d{2})", cells[0])
+        if not m:
+            continue  # зачёты без времени — они дублируются в строке выше с временем
+        start, end = (int(m[1]), int(m[2])), (int(m[3]), int(m[4]))
+        kind, subject, sub = split_subject(cells[1])
+        teacher, room = "", ""
+        if len(cells) >= 3 and cells[2] and cells[2] != "--":
+            if "ауд." in cells[2]:
+                t, r = cells[2].rsplit("ауд.", 1)
+                teacher = t.strip().rstrip("-").strip()
+                room = "ауд. " + r.strip()
+            else:
+                teacher = cells[2].strip()
         lessons.append(
             {
-                "date": day,
+                "date": cur_date,
                 "start": start,
                 "end": end,
                 "kind": kind,
                 "subject": subject,
                 "subgroup": sub,
-                "teacher": str(teacher).strip() if teacher else "",
-                "room": str(room).strip() if room else "",
+                "teacher": teacher,
+                "room": room,
             }
         )
     return lessons
-
-
-def keep(lesson, subgroup=SUBGROUP) -> bool:
-    if not subgroup or lesson["subgroup"] in (None, 0):
-        return True
-    return lesson["subgroup"] == subgroup
 
 
 # ---------------------------------------------------------------- iCalendar
@@ -259,13 +205,13 @@ def download(url: str, tries: int = 3) -> str:
         url,
         headers={
             "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/120 Safari/537.36",
-            "Accept": "application/json",
+            "Accept": "text/html,application/xhtml+xml",
         },
     )
     last = None
     for i in range(tries):
         try:
-            with urlopen(req, timeout=30) as resp:
+            with urlopen(req, timeout=60) as resp:
                 return resp.read().decode("utf-8")
         except (URLError, TimeoutError, OSError) as err:
             last = err
@@ -279,7 +225,7 @@ def main() -> None:
     ap.add_argument("--subgroup", type=int, choices=[0, 1, 2], default=SUBGROUP,
                     help="1 или 2, 0 для всей группы")
     ap.add_argument("--alarm", type=int, default=0, help="напоминание за N минут, 0 отключает")
-    ap.add_argument("--input", help="взять расписание из сохранённого JSON, без сети")
+    ap.add_argument("--input", help="взять расписание из сохранённого HTML, без сети")
     ap.add_argument("--save-raw", help="сохранить ответ сервера в файл (для разбора проблем)")
     args = ap.parse_args()
     if args.alarm < 0:
@@ -288,25 +234,13 @@ def main() -> None:
     if args.input:
         raw = Path(args.input).read_text(encoding="utf-8")
     else:
-        raw = download(API_URL.format(id=GROUP_ID))
+        raw = download(PAGE_URL)
     if args.save_raw:
         Path(args.save_raw).write_text(raw, encoding="utf-8")
 
-    try:
-        payload = json.loads(raw)
-    except json.JSONDecodeError:
-        print("Ответ сервера не похож на JSON. Начало ответа:")
-        print(raw[:800])
-        sys.exit(1)
-
-    lessons = [x for x in parse_lessons(payload) if keep(x, args.subgroup)]
+    lessons = [x for x in parse_html(raw) if keep(x, args.subgroup)]
     if not lessons:
-        # Старый файл расписания не трогаем: пустой календарь не должен его затереть.
-        print("Занятий не найдено, файл не обновлён. Ответ сервера (начало):")
-        print(raw[:800])
-        items = find_items(payload)
-        if items:
-            print("Поля первого элемента:", list(items[0].keys()))
+        print("Занятий не найдено, файл не обновлён.")
         sys.exit(1)
 
     merged = {}
