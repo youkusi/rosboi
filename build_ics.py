@@ -258,6 +258,25 @@ def main() -> None:
             value = lesson[field]
             if value and value not in target[field].split(" / "):
                 target[field] = " / ".join(filter(None, (target[field], value)))
+    lessons = [x for x in parse_html(raw) if keep(x, args.subgroup)]
+    if not lessons:
+        print("Занятий не найдено. Начало ответа сервера:")
+        print(raw[:1500])
+        print("---")
+        print("Количество <tr> в ответе:", raw.lower().count("<tr"))
+        sys.exit(1)
+
+    merged = {}
+    for lesson in lessons:
+        start, end = lesson["start"], lesson["end"]
+        if bool(start) != bool(end) or (start and start >= end):
+            sys.exit(f"Проверьте время занятия {lesson['subject']} {lesson['date']}. Файл не обновлён.")
+        key = tuple(lesson[k] for k in ("date","start","end","kind","subject","subgroup"))
+        target = merged.setdefault(key, lesson.copy())
+        for field in ("room", "teacher"):
+            value = lesson[field]
+            if value and value not in target[field].split(" / "):
+                target[field] = " / ".join(filter(None, (target[field], value)))
     lessons = list(merged.values())
     OUT_DIR.mkdir(exist_ok=True)
     tmp = OUT_DIR / "schedule.ics.tmp"
