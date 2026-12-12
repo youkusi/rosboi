@@ -353,5 +353,5 @@ if(location.protocol==="https:"){{
     print(f"Готово: {len(lessons)} занятий, с {days[0]} по {days[-1]}.")
 
 
-if name == "main":
+if __name__ == "__main__":
     main()
