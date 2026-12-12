@@ -212,7 +212,11 @@ def download(url: str, tries: int = 3) -> str:
     for i in range(tries):
         try:
             with urlopen(req, timeout=60) as resp:
-                return resp.read().decode("utf-8")
+            data = resp.read()
+            try:
+                return data.decode("utf-8")
+            except UnicodeDecodeError:
+                return data.decode("cp1251")
         except (URLError, TimeoutError, OSError) as err:
             last = err
             if i + 1 < tries:
