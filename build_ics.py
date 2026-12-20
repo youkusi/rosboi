@@ -239,7 +239,18 @@ def main() -> None:
                 if shown >= 40:
                     break
         sys.exit(1)
-
+        # Фиксированное событие: дата обновления календаря
+    now_msk = datetime.now(timezone(timedelta(hours=3)))
+    lessons.append({
+        "date": date(2026, 12, 16),
+        "start": None,
+        "end": None,
+        "kind": None,
+        "subject": "Дата обновления",
+        "subgroup": None,
+        "teacher": f"Обновлено {now_msk:%d.%m.%Y в %H:%M} МСК",
+        "room": "",
+    })
     merged = {}
     for lesson in lessons:
         start, end = lesson["start"], lesson["end"]
