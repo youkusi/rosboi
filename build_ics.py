@@ -227,7 +227,7 @@ def main() -> None:
     if args.save_raw:
         Path(args.save_raw).write_text(raw, encoding="utf-8")
 
-    lessons = [x for x in parse_html(raw) if keep(x, args.subgroup)]
+        lessons = [x for x in parse_html(raw) if keep(x, args.subgroup)]
     if not lessons:
         print("Занятий не найдено. Структура первых 40 строк таблицы:")
         shown = 0
@@ -239,20 +239,9 @@ def main() -> None:
                 if shown >= 40:
                     break
         sys.exit(1)
-        # Фиксированное событие: дата обновления календаря
-    now_msk = datetime.now(timezone(timedelta(hours=3)))
-    lessons.append({
-        "date": date(2026, 12, 16),
-        "start": None,
-        "end": None,
-        "kind": None,
-        "subject": "Дата обновления",
-        "subgroup": None,
-        "teacher": f"Обновлено {now_msk:%d.%m.%Y в %H:%M} МСК",
-        "room": "",
-    })
-        # Вдохновляющее событие в начале каждого дня
-        PHRASES = [
+
+    # Вдохновляющее событие в начале каждого дня
+    PHRASES = [
         "Ты сегодня очень хорошо выглядишь. Удачи в универе, любимая) 💕",
         "Доброе утро, красивая. Сегодня точно всё получится 🌸",
         "Просыпайся, соня — мир ждёт тебя ☀️",
@@ -284,10 +273,8 @@ def main() -> None:
         "Ты — лучшее, что со мной случилось. На учёбу! 🎓",
         "Сегодня будет хорошо. Потому что ты там есть 🌈",
     ]
-
-
-    days = sorted({x["date"] for x in lessons})
-    for day in days:
+    days_set = sorted({x["date"] for x in lessons})
+    for day in days_set:
         phrase = PHRASES[day.timetuple().tm_yday % len(PHRASES)]
         lessons.append({
             "date": day,
@@ -300,7 +287,21 @@ def main() -> None:
             "room": "",
         })
 
+    # Фиксированное событие: дата обновления календаря
+    now_msk = datetime.now(timezone(timedelta(hours=3)))
+    lessons.append({
+        "date": date(2026, 12, 16),
+        "start": None,
+        "end": None,
+        "kind": None,
+        "subject": "Дата обновления",
+        "subgroup": None,
+        "teacher": f"Обновлено {now_msk:%d.%m.%Y в %H:%M} МСК",
+        "room": "",
+    })
+
     merged = {}
+
     for lesson in lessons:
         start, end = lesson["start"], lesson["end"]
         if bool(start) != bool(end) or (start and start >= end):
