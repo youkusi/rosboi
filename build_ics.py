@@ -209,7 +209,6 @@ def download(url: str, tries: int = 3) -> str:
                 time.sleep(5 * (i + 1))
     sys.exit(f"Не удалось скачать {url}: {last}")
 
-
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--subgroup", type=int, choices=[0, 1, 2], default=SUBGROUP)
@@ -220,6 +219,7 @@ def main() -> None:
     if args.alarm < 0:
         ap.error("Время напоминания должно быть положительным")
 
+    # 1. Загрузка
     if args.input:
         raw = Path(args.input).read_text(encoding="utf-8")
     else:
@@ -227,7 +227,8 @@ def main() -> None:
     if args.save_raw:
         Path(args.save_raw).write_text(raw, encoding="utf-8")
 
-        lessons = [x for x in parse_html(raw) if keep(x, args.subgroup)]
+    # 2. Парсинг
+    lessons = [x for x in parse_html(raw) if keep(x, args.subgroup)]
     if not lessons:
         print("Занятий не найдено. Структура первых 40 строк таблицы:")
         shown = 0
@@ -240,7 +241,7 @@ def main() -> None:
                     break
         sys.exit(1)
 
-    # Вдохновляющее событие в начале каждого дня
+    # 3. Вдохновляющие фразы на каждый день
     PHRASES = [
         "Ты сегодня очень хорошо выглядишь. Удачи в универе, любимая) 💕",
         "Доброе утро, красивая. Сегодня точно всё получится 🌸",
@@ -287,7 +288,7 @@ def main() -> None:
             "room": "",
         })
 
-    # Фиксированное событие: дата обновления календаря
+    # 4. Фиксированное событие: дата обновления календаря
     now_msk = datetime.now(timezone(timedelta(hours=3)))
     lessons.append({
         "date": date(2026, 12, 16),
@@ -300,8 +301,8 @@ def main() -> None:
         "room": "",
     })
 
+    # 5. Объединение дубликатов (если в одном слоте две аудитории/препода)
     merged = {}
-
     for lesson in lessons:
         start, end = lesson["start"], lesson["end"]
         if bool(start) != bool(end) or (start and start >= end):
@@ -314,10 +315,12 @@ def main() -> None:
                 target[field] = " / ".join(filter(None, (target[field], value)))
     lessons = list(merged.values())
 
+    # 6. Запись файлов
     OUT_DIR.mkdir(exist_ok=True)
     tmp = OUT_DIR / "schedule.ics.tmp"
     tmp.write_bytes(build_ics(lessons, args.alarm).encode())
     tmp.replace(OUT_DIR / "schedule.ics")
+
     label = f"Подгруппа {args.subgroup}" if args.subgroup else "Вся группа"
     page = f"""<!doctype html><html lang="ru"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -343,8 +346,9 @@ if(location.protocol==="https:"){{
 </script></html>"""
     (OUT_DIR / "index.html").write_text(page, encoding="utf-8")
     days = sorted({x["date"] for x in lessons})
-    print(f"Готово: {len(lessons)} занятий, с {days[0]} по {days[-1]}.")
+    print(f"Готово: {len(lessons)} событий, с {days[0]} по {days[-1]}.")
 
 
 if __name__ == "__main__":
     main()
+
